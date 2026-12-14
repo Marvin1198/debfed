@@ -383,14 +383,26 @@ jobs:
           #
           # Resolve the current pool filename rather than pinning a version:
           # Ubuntu drops superseded builds and a pinned URL eventually 404s.
-          BASE=http://archive.ubuntu.com/ubuntu/pool/universe/t/tree/
-          FILE=$(curl -sSf "$BASE" \
-            | grep -o 'tree_[^"]*_amd64\.deb' | sort -u | tail -n1)
+          #
+          # Plain-http archive.ubuntu.com started answering GitHub runners
+          # with 403 (Dec 2026), so use HTTPS and fall back across mirrors.
+          POOL=ubuntu/pool/universe/t/tree/
+          MIRRORS="https://archive.ubuntu.com https://mirrors.edge.kernel.org http://azure.archive.ubuntu.com"
+          FILE=""
+          for M in $MIRRORS; do
+            BASE="$M/$POOL"
+            FILE=$(curl -sSfL --retry 3 --retry-delay 5 "$BASE" \
+              | grep -o 'tree_[^"]*_amd64\.deb' | sort -u | tail -n1) || FILE=""
+            if [ -n "$FILE" ] && curl -sSfL --retry 3 --retry-delay 5 -o /tmp/test.deb "$BASE$FILE"; then
+              echo "resolved: $BASE$FILE"
+              break
+            fi
+            echo "::warning::$M failed, trying next mirror"
+            FILE=""
+          done
           # An empty result would make curl save the directory listing as the
           # .deb, failing confusingly three steps later.
-          test -n "$FILE" || { echo "::error::could not resolve a tree .deb"; exit 1; }
-          echo "resolved: $FILE"
-          curl -sSfLo /tmp/test.deb "$BASE$FILE"
+          test -n "$FILE" || { echo "::error::could not fetch a tree .deb from any mirror"; exit 1; }
           file /tmp/test.deb | grep -q 'Debian binary package' \
             || { echo "::error::downloaded file is not a .deb"; exit 1; }
           ls -la /tmp/test.deb
@@ -464,12 +476,22 @@ jobs:
       - name: Verify the refusal engine
         run: |
           set -o pipefail
-          BASE=http://archive.ubuntu.com/ubuntu/pool/main/g/glibc/
-          FILE=$(curl -sSf "$BASE" \
-            | grep -o 'libc6_[^"]*_amd64\.deb' | sort -u | tail -n1)
-          test -n "$FILE" || { echo "::error::could not resolve a libc6 .deb"; exit 1; }
-          echo "resolved: $FILE"
-          curl -sSfLo /tmp/libc.deb "$BASE$FILE"
+          # HTTPS + mirror fallback: see "Fetch a real Debian package".
+          POOL=ubuntu/pool/main/g/glibc/
+          MIRRORS="https://archive.ubuntu.com https://mirrors.edge.kernel.org http://azure.archive.ubuntu.com"
+          FILE=""
+          for M in $MIRRORS; do
+            BASE="$M/$POOL"
+            FILE=$(curl -sSfL --retry 3 --retry-delay 5 "$BASE" \
+              | grep -o 'libc6_[^"]*_amd64\.deb' | sort -u | tail -n1) || FILE=""
+            if [ -n "$FILE" ] && curl -sSfL --retry 3 --retry-delay 5 -o /tmp/libc.deb "$BASE$FILE"; then
+              echo "resolved: $BASE$FILE"
+              break
+            fi
+            echo "::warning::$M failed, trying next mirror"
+            FILE=""
+          done
+          test -n "$FILE" || { echo "::error::could not fetch a libc6 .deb from any mirror"; exit 1; }
           if debfed inspect /tmp/libc.deb; then
             echo "::error title=refusal-engine::libc6 was NOT refused"
             exit 1
